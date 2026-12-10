@@ -5545,7 +5545,9 @@ namespace MissionPlanner.GCSViews
                 BUT_clear_track_Click(sender, e);
 
                 MainV2.comPort.lastlogread = DateTime.MinValue;
-                MainV2.comPort.MAV.cs.ResetInternals();
+                // every vehicle in the log rewinds, not just the selected one
+                foreach (var mav in MainV2.comPort.MAVlist)
+                    mav.cs.ResetInternals();
 
                 if (MainV2.comPort.logplaybackfile != null)
                     MainV2.comPort.logplaybackfile.BaseStream.Position =
