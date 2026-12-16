@@ -503,6 +503,13 @@ namespace MissionPlanner
 
         public static ISpeech Speech;
 
+        public static ITunePlayer TunePlayer;
+
+        /// <summary>
+        /// A vehicle's tune ends after it has not been heard from for this long, as it couldn't stop the tune
+        /// </summary>
+        public static TimeSpan TuneSenderTimeout = TimeSpan.FromSeconds(5);
+
         ~MAVLinkInterface()
         {
             this.Dispose();
@@ -4735,6 +4742,10 @@ Mission Planner waits for 2 valid heartbeat packets before connecting
                 if (debug)
                     Console.WriteLine(DateTime.Now.Millisecond + " SR1 " + BaseStream?.BytesToRead);
 
+                // where this packet comes from, as either can change while it is being read
+                var stream = BaseStream;
+                bool live = !logreadmode;
+
                 // read into the shared buffer, the packet is copied out of it at its final size
                 buffer = readbuffer;
 
@@ -5267,6 +5278,10 @@ Mission Planner waits for 2 valid heartbeat packets before connecting
                                                                             msgid]) / 2));
 
                     mav.packetspersecondbuild[msgid] = DateTime.UtcNow;
+
+                    // done before readlock is released so that tunes, and what stops them, stay in order
+                    if (msgid == (uint)MAVLINK_MSG_ID.PLAY_TUNE && live)
+                        ProcessPlayTune(message, stream);
                 }
                 //Console.WriteLine("Packet {0}",temp[5]);
                 // store packet history
@@ -5480,6 +5495,36 @@ Mission Planner waits for 2 valid heartbeat packets before connecting
             MAVlist[sysid, compid].lastvalidpacket = DateTime.UtcNow;
 
             return message;
+        }
+
+        /// <summary>
+        /// play a tune a vehicle has sent to this ground station
+        /// </summary>
+        private void ProcessPlayTune(MAVLinkMessage message, ICommsSerial stream)
+        {
+            // a tune sent to every system is for vehicles to play
+            var target = message.GetTargetSystem(); // null for a message with no target
+            if (target != gcssysid)
+                return;
+
+            var msg = message.ToStructure<mavlink_play_tune_t>();
+            if (msg.target_component != (byte)MAV_COMPONENT.MAV_COMP_ID_ALL &&
+                msg.target_component != (byte)MAV_COMPONENT.MAV_COMP_ID_MISSIONPLANNER)
+                return;
+
+            // neither field is terminated when full
+            string tune = Encoding.ASCII.GetString(msg.tune).Split('\0')[0] +
+                          Encoding.ASCII.GetString(msg.tune2).Split('\0')[0];
+
+            // the time this component was last heard is only updated once this packet has been handled
+            var sender = MAVlist[message.sysid, message.compid];
+            var received = DateTime.UtcNow;
+
+            // once the vehicle can't be heard, or is talking to another system ID, it can't stop its tune
+            TunePlayer?.Play(this, message.sysid, message.compid, tune,
+                () => !logreadmode && ReferenceEquals(BaseStream, stream) && stream.IsOpen && gcssysid == target &&
+                      DateTime.UtcNow - (sender.lastvalidpacket > received ? sender.lastvalidpacket : received) <
+                      TuneSenderTimeout);
         }
 
         private void ProcessStatusText(uint sysid, byte compid, byte sev, string logdata)
